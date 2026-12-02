@@ -1,0 +1,28 @@
+# Jupyter
+.ipynb_checkpoints/
+with_outputs/
+
+# Python
+__pycache__/
+*.pyc
+
+# data and results (kept outside the repository)
+*.csv
+*.csv.gz
+*.geojson
+*.json.gz
+*.grib2
+*.nc
+*.png
+*.pdf
+*.xlsx
+*.zip
+*.tgz
+run_info.json
+datasets/
+scratch/
+
+# OS and editor files
+.DS_Store
+*~
+*.swp
