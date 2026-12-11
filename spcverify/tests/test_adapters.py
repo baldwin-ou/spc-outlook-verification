@@ -10,6 +10,7 @@ import os
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 
@@ -102,3 +103,20 @@ def test_status_row_survives_parquet(tmp_path):
             assert r.status.iloc[0] in ("no_area", "predictability_too_low") and r.geometry.iloc[0].is_empty
             return
     pytest.skip("no placeholder outlook in samples")
+
+
+def test_empty_file_gets_times_from_name(tmp_path):
+    """A no-risk file with no features (early 2020) becomes a no_area row with times from its name."""
+    for name, start, end in [
+        ("hail_day1_1630_20200105161515.nolyr.geojson", "2020-01-05 16:30", "2020-01-06 12:00"),
+        ("cat_day1_0100_20200106003000.nolyr.geojson", "2020-01-06 01:00", "2020-01-06 12:00"),
+        ("prob_day3_0730_20200105073000.nolyr.geojson", "2020-01-07 12:00", "2020-01-08 12:00"),
+    ]:
+        p = tmp_path / name
+        p.write_text('{"type": "FeatureCollection", "features": []}')
+        g = outlook.read_outlook(str(p), CFG)
+        assert len(g) == 1 and g.status.iloc[0] == "no_area" and g.geometry.iloc[0].is_empty
+        assert g.valid_start.iloc[0] == pd.Timestamp(start, tz="UTC")
+        assert g.valid_end.iloc[0] == pd.Timestamp(end, tz="UTC")
+        assert json.loads(g.settings.iloc[0])["times_from"] == "file_name"
+        io.write(g, tmp_path / "ds")

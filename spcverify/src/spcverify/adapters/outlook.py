@@ -11,7 +11,9 @@ Rules (see the design doc, "Reading the outlook files" and "Decisions"):
      the forecast is written as one status row with empty geometry.  Everything outside
      the drawn contours is 0% (decision for Days 4-8, applied to all leads).
   4. Times come from inside the file (VALID, EXPIRE, ISSUE, UTC); the canonical cycle is
-     derived from the lead and the file label or issue hour.
+     derived from the lead and the file label or issue hour.  A file with no features at all
+     (seen on no-risk days in early 2020) carries no properties, so its times come from the
+     file name (times_from_name) and settings record times_from = "file_name".
   5. Bands: "at or above L" is the union of every polygon with level >= L; the band for L
      is that minus the area at or above the next level.  Bands are not clipped to a domain
      (the verify step clips).
@@ -68,6 +70,27 @@ def canonical_cycle(lead, label, issued):
     if lead == "day3":
         return "0730" if label in ("0730", "0830") else label
     return "1000" if issued.hour < 15 else "2130"
+
+
+def times_from_name(name):
+    """
+    valid_start, valid_end, issue_time (UTC) for a file with no features, from its name alone.
+      day1: valid from the cycle time on the issue date to 12Z the next day
+            (0100: 01Z to 12Z on the issue date)
+      dayN (N >= 2): 12Z on issue date + N-1 days, to 12Z one day later
+    Used only when the file and its partners carry no VALID/EXPIRE/ISSUE.
+    """
+    issued = name["issued"]
+    day = issued.normalize()
+    n = int(name["lead"][3:])
+    if n == 1:
+        cyc = name["label"]
+        start = day + pd.Timedelta(hours=int(cyc[:2]), minutes=int(cyc[2:]))
+        end = day + pd.Timedelta(hours=12) if cyc == "0100" else day + pd.Timedelta(days=1, hours=12)
+    else:
+        start = day + pd.Timedelta(days=n - 1, hours=12)
+        end = start + pd.Timedelta(days=1)
+    return start, end, issued
 
 
 def partner_path(path, kind):
@@ -177,12 +200,14 @@ def read_outlook(path, cfg):
         except ValueError:
             unknown.append(lab)
 
-    if times is None:
-        raise ValueError(f"{path}: no VALID/EXPIRE/ISSUE in the file or its partners")
+    times_from = "file"
+    if times is None:                 # empty file (no features, so no properties): use the name
+        times, times_from = times_from_name(name), "file_name"
     valid_start, valid_end, issue_time = times
 
     settings = dict(partner_files=sig_files, sig_from_main_file=use_main_sig,
-                    unknown_labels=sorted(set(unknown)), placeholders=sorted(placeholders))
+                    unknown_labels=sorted(set(unknown)), placeholders=sorted(placeholders),
+                    times_from=times_from)
     common = dict(product="spc_outlook", version="nawips_geojson", source="spc", field=field,
                   hazard=HAZARD_OF[field], lead=lead,
                   cycle=canonical_cycle(lead, name["label"], name["issued"]), cycle_label=name["label"],
