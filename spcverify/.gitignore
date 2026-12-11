@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+# machine-specific settings and outputs stay out of git
+config.toml
+*.parquet
+convert_log_*.csv
