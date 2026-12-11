@@ -9,7 +9,6 @@ group of pieces come from summed columns (see ellipse()).
 """
 import numpy as np
 import shapely
-from shapely.geometry.polygon import orient
 
 MOMENT_COLS = ["area_km2", "m_x", "m_y", "m_xx", "m_yy", "m_xy"]
 
@@ -40,10 +39,23 @@ def overlay(fn, a, b, grid=1.0):
     return polygonal(fn(a, b, grid_size=grid), grid)
 
 
-def _ring_moments(xy):
-    """Signed area and moments of one closed ring (vertices without the repeated last point)."""
-    x, y = xy[:, 0], xy[:, 1]
-    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+def moments(g, scale=1e-3):
+    """
+    Area and spatial moments of a (multi)polygon, exact for the polygon as given (Green's theorem).
+    Coordinates are multiplied by `scale` first (1e-3: metres -> km).
+    Returns an array in MOMENT_COLS order; zeros for an empty geometry.
+    """
+    if g is None or g.is_empty:
+        return np.zeros(6)
+    polys = [p for p in shapely.get_parts(g) if p.geom_type == "Polygon"]
+    if not polys:
+        return np.zeros(6)
+    polys = shapely.orient_polygons(np.array(polys, dtype=object), exterior_cw=False)  # holes clockwise
+    rings = shapely.get_rings(polys)
+    xy, idx = shapely.get_coordinates(rings, return_index=True)
+    xy = xy * scale
+    same = idx[:-1] == idx[1:]                     # consecutive points of the same (closed) ring
+    x, y, x1, y1 = xy[:-1, 0][same], xy[:-1, 1][same], xy[1:, 0][same], xy[1:, 1][same]
     c = x * y1 - x1 * y
     return np.array([
         c.sum() / 2,
@@ -53,25 +65,6 @@ def _ring_moments(xy):
         ((y * y + y * y1 + y1 * y1) * c).sum() / 12,
         ((x * y1 + 2 * x * y + 2 * x1 * y1 + x1 * y) * c).sum() / 24,
     ])
-
-
-def moments(g, scale=1e-3):
-    """
-    Area and spatial moments of a (multi)polygon, exact for the polygon as given (Green's theorem).
-    Coordinates are multiplied by `scale` first (1e-3: metres -> km).
-    Returns an array in MOMENT_COLS order; zeros for an empty geometry.
-    """
-    m = np.zeros(6)
-    if g is None or g.is_empty:
-        return m
-    for p in shapely.get_parts(g):
-        if p.geom_type != "Polygon":
-            continue
-        p = orient(p, 1.0)       # exterior counter-clockwise, holes clockwise
-        m += _ring_moments(np.asarray(p.exterior.coords)[:-1] * scale)
-        for r in p.interiors:
-            m += _ring_moments(np.asarray(r.coords)[:-1] * scale)
-    return m
 
 
 def ellipse(area_km2, m_x, m_y, m_xx, m_yy, m_xy):

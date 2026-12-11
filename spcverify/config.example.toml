@@ -5,6 +5,8 @@
 outlook_root  = "/NAWIPS/archive/OUTLOOK"            # yearly subfolders: {year}/geojson
 nadocast_root = "/spcarch4/model/nadocast_grib2"     # daily subfolders; refs/ = REFS-based version
 dataset_root  = "~/datasets/spcbench"                # fcst_polygons/ and the tidy tables go here
+cwa_file      = "~/datasets/spcbench/static/cwa_w_16ap26_1km.parquet"   # made by: python -m spcverify.prep cwa; also the verification domain
+svrdb_dir     = "~/datasets/spc_svrdb"               # 1950-2025_torn.csv, 1955-2025_wind.csv, 1955-2025_hail.csv
 
 [geometry]
 crs_eq = "EPSG:5070"        # equal-area projection for areas and moments
@@ -17,3 +19,7 @@ segmentize_m = 0            # densify Nadocast cell edges before reprojecting (0
 levels = [0.0, 0.0001, 0.001, 0.01, 0.02, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.45, 0.60]
 end_offset_hours = 1        # f12-35 = hourly blocks labelled by start hour -> 12Z-12Z
 coarsen = 1                 # KxK block averaging; 1 = native grid
+
+[verify]
+obs_radii_km = [40, 20]            # report footprint radii; one set of rows per radius
+report_filters = ["none", "spc"]   # none = every report; spc = SPC space/time filter

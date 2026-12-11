@@ -7,7 +7,7 @@ name = "spcverify"
 version = "0.1.0"
 description = "Area-based verification of SPC outlooks and gridded severe-weather guidance (SPCbench layer 1)"
 requires-python = ">=3.11"
-dependencies = ["numpy", "pandas", "shapely>=2.0", "geopandas>=0.14", "pyproj", "pyarrow", "xarray"]
+dependencies = ["numpy", "pandas", "shapely>=2.1", "geopandas>=0.14", "pyproj", "pyarrow", "xarray"]
 
 [project.optional-dependencies]
 grib = ["cfgrib", "eccodes", "netCDF4"]
