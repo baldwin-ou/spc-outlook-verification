@@ -58,9 +58,10 @@ def test_outlook_file(path):
         eq = part.to_crs(5070)
         u = shapely.union_all(eq.geometry.values).area
         assert abs(eq.area.sum() - u) <= 1e-6 * max(u, 1)
-    # stored moments match the stored geometry
+    # stored areas match the stored geometry (moments are computed before the geometry is
+    # written in lon/lat; the round trip through PROJ changes areas by ~1e-6, 0.2 km2 in 150,000)
     if len(ok):
-        np.testing.assert_allclose(ok.area_km2.values, ok.to_crs(5070).area.values / 1e6, rtol=1e-6)
+        np.testing.assert_allclose(ok.area_km2.values, ok.to_crs(5070).area.values / 1e6, rtol=1e-5)
     # a forecast with nothing drawn is one status row
     if (g.status != "ok").any():
         assert len(g) == 1 and g.geometry.iloc[0].is_empty
@@ -72,7 +73,11 @@ def test_nadocast_tiles_grid_and_moments_add():
     eq = g.to_crs(5070)
     u = shapely.union_all(eq.geometry.values)
     assert abs(eq.area.sum() - u.area) / u.area < 1e-9                   # no overlaps
-    np.testing.assert_allclose(g[geom.MOMENT_COLS].sum().values, geom.moments(u), rtol=1e-9)
+    # moments add: summed band moments equal the moments of the union.  Compare centroid and
+    # spread (km) rather than raw sums, which partly cancel and carry ~1e-8 relative rounding.
+    e_sum, e_union = geom.ellipse(*g[geom.MOMENT_COLS].sum().values), geom.ellipse(*geom.moments(u))
+    for k in ("x", "y", "a", "b"):
+        assert abs(e_sum[k] - e_union[k]) < 1e-3, k        # within 1 m
     assert (g.mean_prob >= g.level).all()                                # band mean at or above its lower edge
     assert g.valid_end.iloc[0] - g.valid_start.iloc[0] == np.timedelta64(24, "h")
 
