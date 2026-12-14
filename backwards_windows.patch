@@ -1,0 +1,195 @@
+diff -ruN -x __pycache__ -x .pytest_cache -x '*.egg-info' b/spcverify/src/spcverify/adapters/outlook.py c/spcverify/src/spcverify/adapters/outlook.py
+--- b/spcverify/src/spcverify/adapters/outlook.py	2026-12-11 14:30:01.534016069 -0600
++++ b/spcverify/src/spcverify/adapters/outlook.py	2026-12-14 14:20:18.421998564 -0600
+@@ -34,7 +34,7 @@
+ from ..schema import COLUMNS, check
+ 
+ ADAPTER = "outlook"
+-ADAPTER_VERSION = "0.1.0"
++ADAPTER_VERSION = "0.1.1"
+ 
+ NAME_RE = re.compile(
+     r"^(?P<field>[a-z]+)_(?P<lead>day[1-8])(?:_(?P<label>\d{4}))?_(?P<issued>\d{14})\.nolyr\.geojson$")
+@@ -93,6 +93,19 @@
+     return start, end, issued
+ 
+ 
++def fix_backwards(valid_start, valid_end):
++    """
++    A few archived day1 files carry a VALID one day too late, so the window ends before it starts
++    (e.g. issued 2024-03-11 19:45Z, VALID 2024-03-12 20:00Z, EXPIRE 2024-03-12 12:00Z).  Move
++    valid_start back by whole days until it is before valid_end.  Returns (valid_start, days moved).
++    """
++    days = 0
++    while valid_start >= valid_end:
++        valid_start -= pd.Timedelta(days=1)
++        days += 1
++    return valid_start, days
++
++
+ def partner_path(path, kind):
+     """Path of the sig* or cig* file issued with this hazard file (same lead, label and issue time), or None."""
+     d = parse_name(path)
+@@ -204,10 +217,11 @@
+     if times is None:                 # empty file (no features, so no properties): use the name
+         times, times_from = times_from_name(name), "file_name"
+     valid_start, valid_end, issue_time = times
++    valid_start, moved = fix_backwards(valid_start, valid_end)
+ 
+     settings = dict(partner_files=sig_files, sig_from_main_file=use_main_sig,
+                     unknown_labels=sorted(set(unknown)), placeholders=sorted(placeholders),
+-                    times_from=times_from)
++                    times_from=times_from, valid_start_moved_days=moved)
+     common = dict(product="spc_outlook", version="nawips_geojson", source="spc", field=field,
+                   hazard=HAZARD_OF[field], lead=lead,
+                   cycle=canonical_cycle(lead, name["label"], name["issued"]), cycle_label=name["label"],
+diff -ruN -x __pycache__ -x .pytest_cache -x '*.egg-info' b/spcverify/src/spcverify/clean.py c/spcverify/src/spcverify/clean.py
+--- b/spcverify/src/spcverify/clean.py	1969-12-31 18:00:00.000000000 -0600
++++ b/spcverify/src/spcverify/clean.py	2026-12-14 14:20:18.422742319 -0600
+@@ -0,0 +1,102 @@
++"""
++Command line: remove forecasts whose valid window ends before it starts.
++
++  python -m spcverify.clean backwards            # list what would be removed
++  python -m spcverify.clean backwards --remove   # remove it
++
++A few archived day1 outlook files carry a VALID one day too late (adapter versions before 0.1.1
++took it as given).  Their rows sit under the wrong valid_start, so reconverting the file adds the
++corrected forecast but leaves the wrong one.  This removes the wrong rows from fcst_polygons and
++from every verify table; reconvert and reverify those dates afterwards.
++"""
++import argparse
++import glob
++import os
++
++import geopandas as gpd
++import pandas as pd
++
++from . import config
++
++SEG_KEY = ["product", "source", "field", "hazard", "lead", "cycle", "issue_time", "valid_start"]
++FORECAST_TABLES = ["fcst_summary", "fcst_segments", "intersect_areas", "obs_reports"]
++
++
++def _backwards(df):
++    return pd.to_datetime(df.valid_end, utc=True) <= pd.to_datetime(df.valid_start, utc=True)
++
++
++def _keys(df, cols):
++    k = df[cols].copy()
++    for c in ("issue_time", "valid_start"):
++        k[c] = pd.to_datetime(k[c], utc=True).astype("int64")
++    return k.astype(str).agg("|".join, axis=1)
++
++
++def _rewrite(path, df, remove):
++    if not remove:
++        return
++    tmp = path + ".tmp"
++    df.to_parquet(tmp, index=False)
++    os.replace(tmp, path)
++
++
++def clean_backwards(root, remove=False):
++    """
++    Find (and with remove=True delete) rows of backwards forecasts.
++    Returns a DataFrame with one row per backwards forecast found in fcst_polygons.
++    """
++    found = []
++    for path in sorted(glob.glob(f"{root}/fcst_polygons/**/*.parquet", recursive=True)):
++        g = gpd.read_parquet(path)
++        bad = _backwards(g)
++        if bad.any():
++            cols = ["field", "lead", "cycle", "issue_time", "valid_start", "valid_end", "source_file"]
++            found.append(g.loc[bad, cols].drop_duplicates())
++            _rewrite(path, g[~bad], remove)
++
++    n_rows = {}
++    for path in sorted(glob.glob(f"{root}/tables/fcst_summary/**/*.parquet", recursive=True)):
++        s = pd.read_parquet(path)
++        bad = _backwards(s)
++        if not bad.any():
++            continue
++        keys = set(_keys(s[bad], SEG_KEY))
++        for table in FORECAST_TABLES:
++            p = path.replace("/fcst_summary/", f"/{table}/")
++            if not os.path.exists(p):
++                continue
++            t = pd.read_parquet(p)
++            drop = _keys(t, SEG_KEY).isin(keys)
++            n_rows[table] = n_rows.get(table, 0) + int(drop.sum())
++            _rewrite(p, t[~drop], remove)
++    for path in sorted(glob.glob(f"{root}/tables/obs_areas/**/*.parquet", recursive=True)):
++        t = pd.read_parquet(path)
++        drop = _backwards(t)
++        if drop.any():
++            n_rows["obs_areas"] = n_rows.get("obs_areas", 0) + int(drop.sum())
++            _rewrite(path, t[~drop], remove)
++
++    out = pd.concat(found, ignore_index=True) if found else pd.DataFrame()
++    return out, n_rows
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("what", choices=["backwards"])
++    ap.add_argument("--config", default="config.toml")
++    ap.add_argument("--remove", action="store_true", help="remove the rows (default: only list them)")
++    a = ap.parse_args(argv)
++    root = config.load(a.config)["paths"]["dataset_root"]
++    found, n_rows = clean_backwards(root, a.remove)
++    print(f"{len(found)} backwards forecasts in fcst_polygons")
++    if len(found):
++        print(found.sort_values(["valid_start", "field"]).to_string(index=False))
++        days = sorted(pd.to_datetime(found.issue_time, utc=True).dt.strftime("%Y-%m-%d").unique())
++        print("issue dates to reconvert and reverify:", " ".join(days))
++    print("rows in verify tables:", n_rows if n_rows else "none")
++    print("removed." if a.remove else "nothing removed (add --remove to remove).")
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN -x __pycache__ -x .pytest_cache -x '*.egg-info' b/spcverify/tests/test_verify.py c/spcverify/tests/test_verify.py
+--- b/spcverify/tests/test_verify.py	2026-12-11 14:30:01.533457184 -0600
++++ b/spcverify/tests/test_verify.py	2026-12-14 14:20:18.259499382 -0600
+@@ -92,6 +92,39 @@
+     assert oa[oa.cwa == "all"].set_index("obs_threshold").n_reports.to_dict() == {0: 4, 1: 2, 2: 1, 3: 0, 4: 0}
+     # the EF2 report at the centre: a 40 km disk wholly inside the hatched 10% band
+     segs = read("fcst_segments").set_index("seg")
+-    ef2 = ia[ia.obs_threshold == 2].join(segs, on="seg", rsuffix="_s")
++    ef2 = ia[ia.obs_threshold == 2].merge(segs[["prob", "sig"]], left_on="seg", right_index=True)
+     assert set(ef2.prob) == {0.10} and set(ef2.sig) == {1}
+     assert abs(ef2.intersect_area_km2.sum() - np.pi * 40 ** 2) / (np.pi * 40 ** 2) < 0.01
++
++
++def test_fix_backwards():
++    from spcverify.adapters.outlook import fix_backwards
++    s, e = pd.Timestamp("2024-03-12 20:00", tz="UTC"), pd.Timestamp("2024-03-12 12:00", tz="UTC")
++    assert fix_backwards(s, e) == (pd.Timestamp("2024-03-11 20:00", tz="UTC"), 1)
++    s2 = pd.Timestamp("2024-03-11 20:00", tz="UTC")
++    assert fix_backwards(s2, e) == (s2, 0)
++
++
++def test_clean_backwards(tmp_path):
++    from spcverify import clean, io
++    domain, parts, fc, rep = make_case(tmp_path)
++    bad = fc.copy()                                   # same forecast, VALID a day late (as in the archive)
++    bad["issue_time"] = bad.issue_time - pd.Timedelta(days=1)
++    bad["valid_start"] = bad.valid_start + pd.Timedelta(hours=8)
++    bad["valid_end"] = bad.valid_start - pd.Timedelta(hours=8)
++    root = str(tmp_path / "out")
++    for f in (fc, bad):
++        io.write(f, root)
++    cfg = config.load()
++    cfg["verify"]["obs_radii_km"] = [40]
++    cfg["verify"]["report_filters"] = ["none"]
++    V.verify_forecasts(pd.concat([fc, bad]), {"torn": rep}, parts, cfg, root, report_source="test")
++    found, n = clean.clean_backwards(root, remove=False)
++    assert len(found) == 1 and n["fcst_summary"] == 1
++    found, n = clean.clean_backwards(root, remove=True)
++    again, n2 = clean.clean_backwards(root, remove=False)
++    assert len(again) == 0 and n2 == {}
++    left = io.read(root)
++    assert len(left) == len(fc) and (pd.to_datetime(left.valid_end) > pd.to_datetime(left.valid_start)).all()
++    summ = pd.concat(pd.read_parquet(f) for f in (tmp_path / "out" / "tables" / "fcst_summary").rglob("*.parquet"))
++    assert len(summ) == 1

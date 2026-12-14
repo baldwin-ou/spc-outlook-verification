@@ -34,7 +34,7 @@ from .. import geom
 from ..schema import COLUMNS, check
 
 ADAPTER = "outlook"
-ADAPTER_VERSION = "0.1.0"
+ADAPTER_VERSION = "0.1.1"
 
 NAME_RE = re.compile(
     r"^(?P<field>[a-z]+)_(?P<lead>day[1-8])(?:_(?P<label>\d{4}))?_(?P<issued>\d{14})\.nolyr\.geojson$")
@@ -91,6 +91,19 @@ def times_from_name(name):
         start = day + pd.Timedelta(days=n - 1, hours=12)
         end = start + pd.Timedelta(days=1)
     return start, end, issued
+
+
+def fix_backwards(valid_start, valid_end):
+    """
+    A few archived day1 files carry a VALID one day too late, so the window ends before it starts
+    (e.g. issued 2024-03-11 19:45Z, VALID 2024-03-12 20:00Z, EXPIRE 2024-03-12 12:00Z).  Move
+    valid_start back by whole days until it is before valid_end.  Returns (valid_start, days moved).
+    """
+    days = 0
+    while valid_start >= valid_end:
+        valid_start -= pd.Timedelta(days=1)
+        days += 1
+    return valid_start, days
 
 
 def partner_path(path, kind):
@@ -204,10 +217,11 @@ def read_outlook(path, cfg):
     if times is None:                 # empty file (no features, so no properties): use the name
         times, times_from = times_from_name(name), "file_name"
     valid_start, valid_end, issue_time = times
+    valid_start, moved = fix_backwards(valid_start, valid_end)
 
     settings = dict(partner_files=sig_files, sig_from_main_file=use_main_sig,
                     unknown_labels=sorted(set(unknown)), placeholders=sorted(placeholders),
-                    times_from=times_from)
+                    times_from=times_from, valid_start_moved_days=moved)
     common = dict(product="spc_outlook", version="nawips_geojson", source="spc", field=field,
                   hazard=HAZARD_OF[field], lead=lead,
                   cycle=canonical_cycle(lead, name["label"], name["issued"]), cycle_label=name["label"],

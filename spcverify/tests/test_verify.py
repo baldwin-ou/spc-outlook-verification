@@ -92,6 +92,39 @@ def test_tables_add_up(tmp_path):
     assert oa[oa.cwa == "all"].set_index("obs_threshold").n_reports.to_dict() == {0: 4, 1: 2, 2: 1, 3: 0, 4: 0}
     # the EF2 report at the centre: a 40 km disk wholly inside the hatched 10% band
     segs = read("fcst_segments").set_index("seg")
-    ef2 = ia[ia.obs_threshold == 2].join(segs, on="seg", rsuffix="_s")
+    ef2 = ia[ia.obs_threshold == 2].merge(segs[["prob", "sig"]], left_on="seg", right_index=True)
     assert set(ef2.prob) == {0.10} and set(ef2.sig) == {1}
     assert abs(ef2.intersect_area_km2.sum() - np.pi * 40 ** 2) / (np.pi * 40 ** 2) < 0.01
+
+
+def test_fix_backwards():
+    from spcverify.adapters.outlook import fix_backwards
+    s, e = pd.Timestamp("2024-03-12 20:00", tz="UTC"), pd.Timestamp("2024-03-12 12:00", tz="UTC")
+    assert fix_backwards(s, e) == (pd.Timestamp("2024-03-11 20:00", tz="UTC"), 1)
+    s2 = pd.Timestamp("2024-03-11 20:00", tz="UTC")
+    assert fix_backwards(s2, e) == (s2, 0)
+
+
+def test_clean_backwards(tmp_path):
+    from spcverify import clean, io
+    domain, parts, fc, rep = make_case(tmp_path)
+    bad = fc.copy()                                   # same forecast, VALID a day late (as in the archive)
+    bad["issue_time"] = bad.issue_time - pd.Timedelta(days=1)
+    bad["valid_start"] = bad.valid_start + pd.Timedelta(hours=8)
+    bad["valid_end"] = bad.valid_start - pd.Timedelta(hours=8)
+    root = str(tmp_path / "out")
+    for f in (fc, bad):
+        io.write(f, root)
+    cfg = config.load()
+    cfg["verify"]["obs_radii_km"] = [40]
+    cfg["verify"]["report_filters"] = ["none"]
+    V.verify_forecasts(pd.concat([fc, bad]), {"torn": rep}, parts, cfg, root, report_source="test")
+    found, n = clean.clean_backwards(root, remove=False)
+    assert len(found) == 1 and n["fcst_summary"] == 1
+    found, n = clean.clean_backwards(root, remove=True)
+    again, n2 = clean.clean_backwards(root, remove=False)
+    assert len(again) == 0 and n2 == {}
+    left = io.read(root)
+    assert len(left) == len(fc) and (pd.to_datetime(left.valid_end) > pd.to_datetime(left.valid_start)).all()
+    summ = pd.concat(pd.read_parquet(f) for f in (tmp_path / "out" / "tables" / "fcst_summary").rglob("*.parquet"))
+    assert len(summ) == 1
